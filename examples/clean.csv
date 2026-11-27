@@ -1,0 +1,4 @@
+username,email,sites,super_admin,last_login,registered
+alice,alice@example.com,main:administrator;shop:administrator,no,2026-11-10,2023-01-15
+bob,bob@example.com,main:editor;shop:editor,no,2026-10-01,2022-05-20
+carol,carol@example.com,main:editor,no,2026-11-15,2021-03-01

@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WP Multisite Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>WP Multisite Doctor</h1><p>Audit a WordPress multisite users CSV export for role-less accounts, admin sprawl, and sites with no administrator.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the multisite users CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a multisite users CSV export here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-stale">Stale days <span class="hint">(--stale-days)</span></label><input type="number" id="opt-stale" step="1" value="180"></div>
+<div><label for="opt-admins">Max admins <span class="hint">(--max-admins)</span></label><input type="number" id="opt-admins" step="1" value="3"></div>
+<div><label for="opt-asof">As of date <span class="hint">(--as-of, blank means today)</span></label><input type="text" id="opt-asof" placeholder="2026-11-18"></div>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/wp-multisite-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of wp_multisite_doctor.py. No DOM access in this block.
+function pyRepr(v) {
+  if (v === null || v === undefined) return "None";
+  if (typeof v === "string") {
+    var esc = v.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
+    if (v.indexOf("'") >= 0 && v.indexOf('"') < 0) return '"' + esc + '"';
+    return "'" + esc.replace(/'/g, "\\'") + "'";
+  }
+  return String(v);
+}
+function parseCsvRows(text) {
+  var rows = [], row = [], field = "", inQuotes = false, i, ch;
+  text = String(text).replace(/^\uFEFF/, "");
+  for (i = 0; i < text.length; i++) {
+    ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ",") { row.push(field); field = ""; }
+    else if (ch === "\r") { /* handled by \n */ }
+    else if (ch === "\n") { row.push(field); field = ""; rows.push(row); row = []; }
+    else field += ch;
+  }
+  if (field !== "" || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+function findColumn(header, names) {
+  for (var i = 0; i < names.length; i++) if (header.indexOf(names[i]) >= 0) return names[i];
+  return null;
+}
+function cellsOf(header, row) {
+  var cells = {};
+  for (var i = 0; i < header.length; i++) cells[header[i]] = row[i].trim();
+  return cells;
+}
+function rowIsBlank(row) {
+  return row.length === 0 || row.every(function (c) { return c.trim() === ""; });
+}
+function F(subject, rule, severity, message) {
+  return { subject: subject, rule: rule, severity: severity, message: message };
+}
+function findingStr(f) {
+  return f.severity.toUpperCase() + " [" + f.rule + "] " + f.subject + ": " + f.message;
+}
+function daysFromCivil(y, mo, d) { return Math.floor(Date.UTC(y, mo - 1, d) / 86400000); }
+function isoDate(days) {
+  var dt = new Date(days * 86400000);
+  function p2(n) { return (n < 10 ? "0" : "") + n; }
+  return dt.getUTCFullYear() + "-" + p2(dt.getUTCMonth() + 1) + "-" + p2(dt.getUTCDate());
+}
+function validDate(y, mo, d) {
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  var chk = new Date(Date.UTC(y, mo - 1, d));
+  return chk.getUTCFullYear() === y && chk.getUTCMonth() === mo - 1 && chk.getUTCDate() === d;
+}
+function parseDateDays(text) {
+  // Mirrors parse_date: fromisoformat first, then the known formats.
+  if (text === null || text === undefined) return null;
+  var raw = String(text).trim();
+  if (!raw) return null;
+  var m, y, mo, d;
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:\s*[+-]\d{2}:?\d{2}|\s*Z)?)?$/.exec(raw)) ||
+      (m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(raw))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (m[4] !== undefined && (+m[4] > 23 || +m[5] > 59)) return null;
+    return validDate(y, mo, d) ? daysFromCivil(y, mo, d) : null;
+  }
+  var tries = [
+    [/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, "dmy"],
+    [/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, "mdy"],
+    [/^(\d{4})-(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{2}):(\d{2})$/, "ymd"],
+    [/^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{2}):(\d{2})$/, "ymd"]
+  ];
+  for (var i = 0; i < tries.length; i++) {
+    var mm = tries[i][0].exec(raw);
+    if (!mm) continue;
+    if (tries[i][1] === "dmy") { d = +mm[1]; mo = +mm[2]; y = +mm[3]; }
+    else if (tries[i][1] === "mdy") { mo = +mm[1]; d = +mm[2]; y = +mm[3]; }
+    else { y = +mm[1]; mo = +mm[2]; d = +mm[3]; if (+mm[4] > 23 || +mm[5] > 59 || +mm[6] > 60) continue; }
+    if (validDate(y, mo, d)) return daysFromCivil(y, mo, d);
+  }
+  return null;
+}
+function parseAsOf(text) {
+  if (text === null || text === undefined || String(text).trim() === "") {
+    var now = new Date();
+    return daysFromCivil(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate());
+  }
+  var raw = String(text).trim();
+  var days = parseDateDays(raw);
+  return days;
+}
+function parseBool(text) {
+  if (text === null || text === undefined) return null;
+  var raw = String(text).trim().toLowerCase();
+  if (raw === "") return null;
+  if (["yes", "true", "1", "y"].indexOf(raw) >= 0) return true;
+  if (["no", "false", "0", "n"].indexOf(raw) >= 0) return false;
+  return null;
+}
+var VALID_ROLES = ["administrator", "editor", "author", "contributor", "subscriber", "shop_manager", "customer"];
+var EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+function parseSites(text) {
+  var pairs = [], bad = [];
+  if (text === null || text === undefined) return { pairs: pairs, bad: bad };
+  var raw = String(text).trim();
+  if (!raw) return { pairs: pairs, bad: bad };
+  raw.split(";").forEach(function (part) {
+    var entry = part.trim();
+    if (!entry) return;
+    var idx = entry.indexOf(":");
+    if (idx < 0) { bad.push(entry); return; }
+    var site = entry.slice(0, idx).trim();
+    var role = entry.slice(idx + 1).trim().toLowerCase();
+    if (!site || !role) { bad.push(entry); return; }
+    pairs.push([site, role]);
+  });
+  return { pairs: pairs, bad: bad };
+}
+function parseUsers(text) {
+  var findings = [], users = [];
+  var rows = parseCsvRows(text);
+  if (!rows.length) throw new Error("input is empty, no header row found");
+  var header = rows[0].map(function (n) { return n.trim(); });
+  var usernameCol = findColumn(header, ["username", "user_login", "user", "login"]);
+  if (usernameCol === null) throw new Error("input has no username column (header is: " + header.join(", ") + ")");
+  var emailCol = findColumn(header, ["email", "user_email"]);
+  var sitesCol = findColumn(header, ["sites", "site_roles", "sites_and_roles", "roles"]);
+  var superCol = findColumn(header, ["super_admin", "is_super_admin", "superadmin", "is_superadmin"]);
+  var lastLoginCol = findColumn(header, ["last_login", "last_login_date", "last_seen", "last_active"]);
+  var registeredCol = findColumn(header, ["registered", "registered_date", "user_registered", "created", "created_date"]);
+  var seenUsernames = {}, seenEmails = {};
+  for (var i = 1; i < rows.length; i++) {
+    var row = rows[i], lineNumber = i + 1;
+    if (rowIsBlank(row)) continue;
+    if (row.length !== header.length) {
+      findings.push(F("row " + lineNumber, "malformed-row", "error",
+        "row has " + row.length + " fields but the header has " + header.length + ", so the row was skipped"));
+      continue;
+    }
+    var cells = cellsOf(header, row);
+    var username = cells[usernameCol];
+    if (!username) {
+      findings.push(F("row " + lineNumber, "empty-username", "error",
+        "row has no username, so the row was skipped"));
+      continue;
+    }
+    var key = username.toLowerCase();
+    if (seenUsernames[key]) {
+      findings.push(F(username, "duplicate-username", "error",
+        "username appears more than once in the network, so the rows may be the same account exported twice"));
+    } else seenUsernames[key] = true;
+    var user = { username: username, email: "", sites: [], sitesRaw: "",
+      superAdmin: false, lastLogin: null, lastLoginRaw: "",
+      registered: null, registeredRaw: "", line: lineNumber };
+    if (emailCol !== null) {
+      var email = cells[emailCol];
+      user.email = email;
+      if (email) {
+        if (!EMAIL_PATTERN.test(email)) {
+          findings.push(F(username, "invalid-email", "error",
+            "email " + pyRepr(email) + " is not a readable email address"));
+        } else {
+          var emailKey = email.toLowerCase();
+          if (seenEmails[emailKey]) {
+            findings.push(F(username, "duplicate-email", "error",
+              "email " + email + " is already used by another network account, so the two rows may be the same person"));
+          } else seenEmails[emailKey] = true;
+        }
+      }
+    }
+    if (sitesCol !== null) {
+      var rawSites = cells[sitesCol];
+      user.sitesRaw = rawSites;
+      var parsedSites = parseSites(rawSites);
+      parsedSites.bad.forEach(function (entry) {
+        findings.push(F(username, "invalid-site-entry", "error",
+          "site entry " + pyRepr(entry) + " is not a site:role pair (use main:administrator)"));
+      });
+      var seenSites = {};
+      parsedSites.pairs.forEach(function (pair) {
+        var site = pair[0], role = pair[1];
+        var siteKey = site.toLowerCase();
+        if (seenSites[siteKey]) {
+          findings.push(F(username, "duplicate-site", "error",
+            "site " + site + " appears more than once for this user, so one of the roles may be stale"));
+          return;
+        }
+        seenSites[siteKey] = true;
+        if (VALID_ROLES.indexOf(role) < 0) {
+          findings.push(F(username, "invalid-role", "error",
+            "role " + pyRepr(role) + " on site " + site + " is not a known WordPress role"));
+          return;
+        }
+        user.sites.push([site, role]);
+      });
+    }
+    if (superCol !== null) {
+      var rawFlag = cells[superCol];
+      if (rawFlag.trim()) {
+        var flagValue = parseBool(rawFlag);
+        if (flagValue === null) {
+          findings.push(F(username, "invalid-flag", "error",
+            "super_admin " + pyRepr(rawFlag) + " is not a yes or no value"));
+        } else user.superAdmin = flagValue;
+      }
+    }
+    if (lastLoginCol !== null) {
+      var rawLogin = cells[lastLoginCol];
+      user.lastLoginRaw = rawLogin;
+      if (rawLogin) {
+        var parsedLogin = parseDateDays(rawLogin);
+        if (parsedLogin === null) {
+          findings.push(F(username, "invalid-date", "error",
+            "last_login " + pyRepr(rawLogin) + " is not a readable date (use 2026-11-18)"));
+        } else user.lastLogin = parsedLogin;
+      }
+    }
+    if (registeredCol !== null) {
+      var rawReg = cells[registeredCol];
+      user.registeredRaw = rawReg;
+      if (rawReg) {
+        var parsedReg = parseDateDays(rawReg);
+        if (parsedReg === null) {
+          findings.push(F(username, "invalid-date", "error",
+            "registered " + pyRepr(rawReg) + " is not a readable date (use 2026-11-18)"));
+        } else user.registered = parsedReg;
+      }
+    }
+    users.push(user);
+  }
+  return { users: users, findings: findings };
+}
+function audit(users, todayDays, staleDays, maxAdmins) {
+  var findings = [];
+  var sites = {};
+  users.forEach(function (user) {
+    var username = user.username;
+    var roles = [];
+    user.sites.forEach(function (pair) { if (roles.indexOf(pair[1]) < 0) roles.push(pair[1]); });
+    if (!user.sites.length && !user.superAdmin) {
+      findings.push(F(username, "no-role", "error",
+        "network account has no role on any site, so it can use nothing on the network"));
+    }
+    if (user.superAdmin) {
+      findings.push(F(username, "super-admin", "warning",
+        "user is a super admin with full control over the whole network, review whether that access is still needed"));
+    }
+    if (roles.length > 1) {
+      findings.push(F(username, "different-roles", "warning",
+        "user has different roles on different sites (" + roles.slice().sort().join(", ") +
+        "), so the lowest role may be the intended one"));
+    }
+    if (user.lastLogin === null) {
+      if (user.lastLoginRaw === "") {
+        findings.push(F(username, "never-logged-in", "warning",
+          "user has never logged in, so the account may be unused"));
+      }
+    } else {
+      if (user.lastLogin > todayDays) {
+        findings.push(F(username, "future-login", "warning",
+          "last login " + isoDate(user.lastLogin) + " is after the as-of date " + isoDate(todayDays) +
+          ", so the date may be wrong"));
+      } else {
+        var age = todayDays - user.lastLogin;
+        if (age > staleDays) {
+          findings.push(F(username, "stale-login", "warning",
+            "last login was " + isoDate(user.lastLogin) + ", " + age.toFixed(1) +
+            " days ago, longer than the " + staleDays + " day stale limit"));
+        }
+      }
+    }
+    if (user.registered !== null && user.registered > todayDays) {
+      findings.push(F(username, "future-registered", "warning",
+        "registered date " + isoDate(user.registered) + " is after the as-of date " + isoDate(todayDays) +
+        ", so the date may be wrong"));
+    }
+    user.sites.forEach(function (pair) {
+      var site = pair[0], role = pair[1];
+      var entry = sites[site] || (sites[site] = { users: {}, admins: 0 });
+      entry.users[username.toLowerCase()] = true;
+      if (role === "administrator") entry.admins += 1;
+    });
+  });
+  Object.keys(sites).sort().forEach(function (site) {
+    var entry = sites[site];
+    var userCount = Object.keys(entry.users).length;
+    if (entry.admins === 0) {
+      findings.push(F(site, "site-no-admin", "error",
+        "site has " + userCount + " users but no administrator, so nobody can manage it"));
+    } else if (entry.admins > maxAdmins) {
+      findings.push(F(site, "site-too-many-admins", "warning",
+        "site has " + entry.admins + " administrators, above the limit of " + maxAdmins +
+        ", so admin access should be trimmed"));
+    }
+  });
+  return findings;
+}
+function padRight(s, w) { s = String(s); while (s.length < w) s += " "; return s; }
+function padLeft(s, w) { s = String(s); while (s.length < w) s = " " + s; return s; }
+window.runTool = function (inputText, options) {
+  options = options || {};
+  var staleDays = options.staleDays === undefined || options.staleDays === "" ? 180 : parseInt(options.staleDays, 10);
+  var maxAdmins = options.maxAdmins === undefined || options.maxAdmins === "" ? 3 : parseInt(options.maxAdmins, 10);
+  var todayDays = parseAsOf(options.asOf);
+  if (todayDays === null) return "ERROR: --as-of " + pyRepr(options.asOf) + " is not a readable date\n";
+  var parsed;
+  try { parsed = parseUsers(inputText || ""); }
+  catch (e) { return "ERROR: " + e.message + "\n"; }
+  var users = parsed.users;
+  var findings = parsed.findings.concat(audit(users, todayDays, staleDays, maxAdmins));
+  var errors = findings.filter(function (f) { return f.severity === "error"; }).length;
+  var warnings = findings.length - errors;
+  var superAdmins = users.filter(function (u) { return u.superAdmin; }).length;
+  var noRole = users.filter(function (u) { return !u.sites.length && !u.superAdmin; }).length;
+  var neverLoggedIn = users.filter(function (u) { return u.lastLogin === null && u.lastLoginRaw === ""; }).length;
+  var dupEmails = findings.filter(function (f) { return f.rule === "duplicate-email"; }).length;
+  var siteMap = {}, roleMap = {};
+  users.forEach(function (user) {
+    user.sites.forEach(function (pair) {
+      var site = pair[0], role = pair[1];
+      var entry = siteMap[site] || (siteMap[site] = { site: site, users: {}, admins: 0, roles: {} });
+      entry.users[user.username.toLowerCase()] = true;
+      entry.roles[role] = true;
+      if (role === "administrator") entry.admins += 1;
+      var roleEntry = roleMap[role] || (roleMap[role] = { role: role, assignments: 0, users: {} });
+      roleEntry.assignments += 1;
+      roleEntry.users[user.username.toLowerCase()] = true;
+    });
+  });
+  var perSite = Object.keys(siteMap).sort().map(function (k) {
+    var e = siteMap[k];
+    return { site: e.site, users: Object.keys(e.users).length, admins: e.admins, roles: Object.keys(e.roles).length };
+  });
+  var perRole = Object.keys(roleMap).sort().map(function (k) {
+    var e = roleMap[k];
+    return { role: e.role, assignments: e.assignments, users: Object.keys(e.users).length };
+  });
+  var lines = findings.map(findingStr);
+  lines.push("");
+  lines.push("Users: " + users.length + ", sites: " + perSite.length + ", findings: " + findings.length +
+    ", errors: " + errors + ", warnings: " + warnings);
+  lines.push("Super admins: " + superAdmins + ", accounts with no role: " + noRole +
+    ", never logged in: " + neverLoggedIn + ", duplicate emails: " + dupEmails);
+  lines.push("");
+  lines.push("Per-site summary:");
+  lines.push(padRight("site", 12) + " " + padLeft("users", 6) + " " + padLeft("admins", 6) + " " + padLeft("roles", 6));
+  perSite.forEach(function (entry) {
+    lines.push(padRight(entry.site, 12) + " " + padLeft(entry.users, 6) + " " +
+      padLeft(entry.admins, 6) + " " + padLeft(entry.roles, 6));
+  });
+  lines.push("");
+  lines.push("Per-role summary:");
+  lines.push(padRight("role", 13) + " " + padLeft("assignments", 11) + " " + padLeft("users", 6));
+  perRole.forEach(function (entry) {
+    lines.push(padRight(entry.role, 13) + " " + padLeft(entry.assignments, 11) + " " + padLeft(entry.users, 6));
+  });
+  if (findings.length === 0) { lines.push(""); lines.push("All network accounts clean."); }
+  return lines.join("\n") + "\n";
+};
+</script>
+<script>
+var SAMPLE = `username,email,sites,super_admin,last_login,registered
+alice,alice@example.com,main:administrator;shop:administrator,no,2026-11-10,2023-01-15
+bob,bob@example.com,main:editor;shop:author,no,2026-10-01,2022-05-20
+carol,carol@example.com,main:administrator,yes,2026-11-15,2021-03-01
+dave,dave@example.com,,no,2026-09-01,2024-02-10
+erin,erin@example.com,main:subscriber,no,,2025-06-01
+frank,frank@example.com,main:administrator;shop:administrator;blog:administrator,no,2026-11-12,2020-01-01
+grace,grace@example.com,main:editor,no,2025-01-05,2023-08-08
+heidi,heidi@example.com,shop:administrator,no,2026-11-01,2024-04-04
+ivan,ivan@example.com,main:administrator;shop:editor,no,2026-11-14,2022-11-11
+judy,judy@example.com,main:contributor,no,2026-11-17,2026-01-20
+mallory,mallory@example.com,main:subscriber,no,2026-11-16,2025-12-01
+oscar,oscar@example.com,blog:editor,no,2026-10-20,2023-07-07
+peggy,peggy@example.com,main:administrator,no,2026-11-05,2021-09-09
+victor,victor@example.com,main:editor,no,2026-11-13,2024-06-06
+walter,walter@example.com,main:administrator;shop:administrator;blog:administrator;forum:administrator,no,2026-11-11,2020-05-05
+trent,trent@example.com,main:author,no,2026-11-02,2023-03-03
+uma,alice@example.com,main:subscriber,no,2026-11-09,2025-02-02
+BADROW,111,222
+,noname@example.com,main:subscriber,no,2026-11-16,2025-01-01
+sybil,bad-email,main:editor,no,2026-11-08,2024-01-01
+ted,ted@example.com,main:boss,no,2026-11-07,2024-03-03
+niaj,niaj@example.com,main:editor,no,not-a-date,2024-05-05
+olga,olga@example.com,forum:subscriber,no,2026-11-06,2024-07-07
+yara,yara@example.com,archive:editor,no,2026-11-04,2024-08-08
+zed,zed@example.com,main:administrator;shop:administrator,no,2026-11-03,2024-09-09
+`;
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var lastReport = "";
+document.getElementById("file").addEventListener("change", function (ev) {
+  var f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  var reader = new FileReader();
+  reader.onload = function () { inputEl.value = String(reader.result || ""); };
+  reader.readAsText(f);
+});
+document.getElementById("sample").addEventListener("click", function () { inputEl.value = SAMPLE; });
+document.getElementById("run").addEventListener("click", function () {
+  var options = {
+    staleDays: document.getElementById("opt-stale").value,
+    maxAdmins: document.getElementById("opt-admins").value,
+    asOf: document.getElementById("opt-asof").value
+  };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+});
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = "wp-multisite-report.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>

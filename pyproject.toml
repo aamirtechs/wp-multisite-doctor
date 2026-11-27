@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wp-multisite-doctor"
+version = "1.0.0"
+description = "Audit a WordPress multisite users CSV export for role-less accounts, admin sprawl, and sites with no administrator"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+wp-multisite-doctor = "wp_multisite_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["wp_multisite_doctor"]
