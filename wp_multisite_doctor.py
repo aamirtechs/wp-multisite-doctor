@@ -49,6 +49,7 @@ Usage:
 import argparse
 import csv
 import json
+import os
 import re
 import sys
 from datetime import date, datetime, timezone
@@ -567,6 +568,8 @@ def build_parser():
                         help="exit 1 if any error is found")
     parser.add_argument("--strict", action="store_true",
                         help="with --check, also exit 1 on warnings")
+    parser.add_argument("--table-out", default=None,
+                        help="also write the per-site summary as CSV")
     parser.add_argument("--out", default=None,
                         help="write the report to a file")
     return parser
@@ -601,6 +604,29 @@ def main(argv=None):
         report = render_json(users, findings, summary)
     else:
         report = render_text(users, findings, summary)
+    if args.table_out is not None:
+        try:
+            table = os.path.realpath(args.table_out)
+            for path in (args.csv_file, args.out):
+                if path is None:
+                    continue
+                other = os.path.realpath(path)
+                if (os.path.normcase(table) == os.path.normcase(other)
+                        or (os.path.exists(table) and os.path.exists(other)
+                            and os.path.samefile(table, other))):
+                    print("error: --table-out must differ from the input "
+                          "and --out", file=sys.stderr)
+                    return 2
+            with open(args.table_out, "w", newline="",
+                      encoding="utf-8") as handle:
+                writer = csv.DictWriter(
+                    handle, fieldnames=["site", "users", "admins", "roles"])
+                writer.writeheader()
+                writer.writerows(summary["per_site"])
+        except OSError as exc:
+            print("error: cannot write %s: %s" % (args.table_out, exc),
+                  file=sys.stderr)
+            return 2
     if args.out is not None:
         try:
             with open(args.out, "w", encoding="utf-8") as handle:
