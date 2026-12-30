@@ -1,5 +1,6 @@
 """Tests for wp-multisite-doctor."""
 
+import csv
 import io
 import json
 import os
@@ -526,6 +527,34 @@ class TestOutput(unittest.TestCase):
         with open(out, encoding="utf-8") as handle:
             self.assertIn("All network accounts clean.",
                           handle.read())
+
+    def test_table_out_preserves_report(self):
+        path = os.path.join(EXAMPLES, "multisite-users.csv")
+        args = [path, "--as-of", "2026-11-18"]
+        expected = run_cli(args)
+        with tempfile.TemporaryDirectory() as directory:
+            table = os.path.join(directory, "sites.csv")
+            self.assertEqual(run_cli(args + ["--table-out", table]),
+                             expected)
+            with open(table, newline="", encoding="utf-8") as handle:
+                rows = list(csv.reader(handle))
+        self.assertEqual(rows[0], ["site", "users", "admins", "roles"])
+        self.assertEqual(len(rows[1:]), 5)
+        self.assertIn(["main", "17", "7", "5"], rows[1:])
+
+    def test_table_out_does_not_overwrite_input_or_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "input.csv")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(HEADER)
+            report = os.path.join(directory, "report.json")
+            for table in (path, report):
+                code, _ = run_cli([path, "--json", "--out", report,
+                                   "--table-out", table])
+                self.assertEqual(code, 2)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), HEADER)
+            self.assertFalse(os.path.exists(report))
 
     def test_missing_file_exits_2(self):
         code, _text = run_cli(["no-such-file.csv"])

@@ -243,6 +243,13 @@ with both `site-too-many-admins` warnings gone.
 tables, and the findings as JSON, and `--out` writes the
 report to a file.
 
+Use `--table-out sites.csv` to also save the per-site table
+(`site,users,admins,roles`) without changing the report:
+
+```bash
+python3 wp_multisite_doctor.py examples/multisite-users.csv --as-of 2026-11-18 --table-out sites.csv
+```
+
 ## Options
 
 | Flag | Meaning |
@@ -254,6 +261,7 @@ report to a file.
 | `--check` | Exit 1 if any error is found |
 | `--strict` | With --check, also exit 1 on warnings |
 | `--out` | Write the report to a file |
+| `--table-out` | Also save the per-site table to a separate CSV file |
 
 ## Edge cases
 
@@ -290,7 +298,7 @@ report to a file.
 python3 -m unittest discover -s tests -v
 ```
 
-72 tests, all passing: date and flag parsing, sites cell
+74 tests, all passing: date and flag parsing, sites cell
 parsing, header aliases and BOM handling, extra columns,
 malformed rows, empty usernames, invalid emails, roles,
 site entries, dates, and flags, duplicate usernames,
@@ -299,7 +307,7 @@ roles, never logged in, stale logins and boundaries,
 future logins and registrations, site-no-admin and
 too-many-admins and boundaries, summary counts,
 per-site and per-role tables, text and JSON output, and
-`--check` and `--strict` exit codes. The same 72 tests
+`--check` and `--strict` exit codes. The same 74 tests
 pass under pytest.
 
 ## License
